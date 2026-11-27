@@ -3,6 +3,10 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Engine/World.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/Actor.h"
+#include "SwordAbilityComponent.h"
+#include "SwordCancelWindowNotifyState.h"
 #include "SwordComboWindowNotifyState.h"
 
 namespace
@@ -112,7 +116,15 @@ bool USwordComboLibrary::SwordComboAcceptsClick(const UAnimInstance* AnimInstanc
 	float AttackStart, AttackEnd, Progress;
 	if (!Instance || !GetSwordAttackProgress(AnimInstance, Montage, AttackStart, AttackEnd, Progress))
 	{
-		// Not playing: let the click through so it can start the combo.
+		// Not playing: the click starts the combo, unless an ability is still committed.
+		const AActor* Owner = AnimInstance->GetOwningActor();
+		const USwordAbilityComponent* Abilities = Owner ? Owner->FindComponentByClass<USwordAbilityComponent>() : nullptr;
+		if (Abilities && Abilities->IsCommitted() && ReplayingFor != AnimInstance)
+		{
+			RememberEarlyClick(AnimInstance);
+			return false;
+		}
+		EarlyClicks.Remove(AnimInstance);
 		return true;
 	}
 	// The last attack has nothing to chain into.
@@ -200,4 +212,38 @@ USwordComboLibrary::FScopedBufferedClick::FScopedBufferedClick(const UAnimInstan
 USwordComboLibrary::FScopedBufferedClick::~FScopedBufferedClick()
 {
 	ReplayingFor = nullptr;
+}
+
+bool USwordComboLibrary::InCancelWindow(const UAnimMontage* Montage, float Position)
+{
+	if (!Montage)
+	{
+		return true;
+	}
+	for (const FAnimNotifyEvent& Event : Montage->Notifies)
+	{
+		const UAnimNotifyState* State = Event.NotifyStateClass;
+		if (State && (State->IsA<USwordCancelWindowNotifyState>() || State->IsA<USwordComboWindowNotifyState>())
+			&& Position >= Event.GetTriggerTime() && Position <= Event.GetEndTriggerTime())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void USwordComboLibrary::ReplayBufferedClick(USkeletalMeshComponent* MeshComp, float BufferTime, FName ClickEvent)
+{
+	AActor* Owner = MeshComp ? MeshComp->GetOwner() : nullptr;
+	const UAnimInstance* AnimInstance = MeshComp ? MeshComp->GetAnimInstance() : nullptr;
+	if (!Owner || !AnimInstance || !TakeBufferedClick(AnimInstance, BufferTime))
+	{
+		return;
+	}
+	UFunction* Event = Owner->FindFunction(ClickEvent);
+	if (Event && Event->NumParms == 0)
+	{
+		FScopedBufferedClick Scope(AnimInstance);
+		Owner->ProcessEvent(Event, nullptr);
+	}
 }

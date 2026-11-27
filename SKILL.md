@@ -1,30 +1,35 @@
 ---
 name: unreal-melee-combat
 description: >-
-  Builds melee attack and combo timing in Unreal Engine the way action games normally do it:
-  a combo window authored on the animation montage, an input buffer, cancel priority between the
-  next attack and movement, and one chain per swing. Includes working C++ notify states, a
-  script that wires the Blueprint and montage headlessly (no hand-clicking in the editor), and a
-  play-session test that fires real clicks and reports which attacks played. Use whenever the
-  user works on sword, melee or attack combos in an Unreal project: attack chaining, combo
-  windows, input buffering, clicks feeling insensitive or too strict, mashing completing a
-  combo, movement or a held key cancelling attacks, attack cancel timing, turning attacks toward
-  the aim or mouse, or montage sections and notifies for attacks. Use it even when they describe
-  a timing rule in their own words ("only chain if I click in the last 20%"): the structure is
-  known and should not be tuned by trial. Verified on UE 5.8; Blueprint scripting needs the
-  engine's experimental EditorToolset plugin (shipped with 5.8). Not for Niagara effects on
-  attacks (use unreal-vfx), retargeting, blend spaces or locomotion state machines.
+  Builds melee combat in Unreal Engine the way action games normally do it. Combo timing: a
+  combo window authored on the animation montage, an input buffer, cancel priority between the
+  next attack and movement, one chain per swing. Abilities: block, special attacks, dash,
+  ultimate and double jump as rows on one component, each a montage with a cancel window,
+  cooldown and interrupt rules, bound through Enhanced Input. Includes working C++, scripts that
+  create the input actions and montages and wire the Blueprint headlessly (no hand-clicking in
+  the editor), and play-session tests that press the real inputs and report what played. Use
+  whenever the user works on sword, melee or character combat in an Unreal project: attack
+  combos and chaining, combo or cancel windows, input buffering, clicks feeling insensitive or
+  too strict, mashing completing a combo, movement cancelling attacks, binding keys to attack or
+  skill animations, special or ultimate abilities, cooldowns, blocking, dashing or dodging,
+  dash-cancelling, double jump, air control, animation commitment, root-motion lunges, turning
+  attacks toward the aim, or whether a set of animations is enough for a fight kit. Use it even
+  when they describe a timing rule in their own words ("only chain if I click in the last
+  20%"): the structure is known and should not be tuned by trial. Verified on UE 5.8; Blueprint
+  graph scripting needs the engine's experimental EditorToolset plugin (shipped with 5.8). Not
+  for Niagara effects on attacks (use unreal-vfx), damage and health systems, AI, retargeting,
+  blend spaces or locomotion state machines.
 ---
 
-# Unreal melee combat: combo timing
+# Unreal melee combat: combo timing and abilities
 
 Combo timing is a known mechanic with a standard structure. Build that structure first; only
 the final numbers need play-testing. When a user describes a rule in their own words, say what
 the standard structure is and offer it before building the literal rule.
 
-Working code for everything below is in `examples/combo/` (verified on UE 5.8). It uses the
+Working code for everything below is in `examples/combat/` (verified on UE 5.8). It uses the
 placeholder `MYGAME_API` export macro: replace it with your module's (`<MODULENAME>_API`).
-The asset paths in the two scripts are examples too.
+The asset paths in the scripts are examples too.
 
 ## The mechanic
 
@@ -74,7 +79,7 @@ normal. If mashing should be punished, shorten the buffer.
 1. **Read what exists.** Dump the montage's sections and notifies and the Blueprint's attack
    graph (see "Scripting the Blueprint and montage"). Find where a click is handled and where
    movement cancels an attack.
-2. **Add the C++** from `examples/combo/` and build. The build is refused while any editor with
+2. **Add the C++** from `examples/combat/source/` and build (add `EnhancedInput` to the module's `Build.cs`). The build is refused while any editor with
    Live Coding is running: ask the user to close the editor; never close it for them.
 3. **Back up** the montage and Blueprint `.uasset` files and tell the user where.
 4. **Place the windows and wire the Blueprint** with a rerunnable script.
@@ -160,11 +165,11 @@ BT.set_pin_value(pin_id, "0.2"); BT.compile_blueprint(bp)
 - Make the script safe to rerun: look for the node before adding it.
 - Have the script write its own result file; a headless run's exit code says little.
 
-`examples/combo/wire_combo.py` is a complete, rerunnable example.
+`examples/combat/scripts/wire_combo.py` is a complete, rerunnable example.
 
 ## Testing without hands
 
-Feel cannot be tested, but the rules can. `examples/combo/combo_clicks.py` starts a play
+Feel cannot be tested, but the rules can. `examples/combat/scripts/combo_clicks.py` starts a play
 session offscreen, fires the Blueprint's real input event at chosen montage times and records
 which sections played:
 
@@ -194,10 +199,33 @@ Run every row; each one has been a real bug or a real complaint:
 
 Report the table, and say plainly that how the timing feels in hand is theirs to judge.
 
+## Abilities beyond the combo
+
+Block, special attacks, dash, an ultimate and double jump use the same pattern: a montage per
+move, a **cancel window** notify over its recovery, and the same buffer. They are rows on one
+C++ component (input action, montage, kind, cooldown, rules), not a Blueprint graph per button.
+Read `references/abilities.md` before building any of them: it has the model, the Unreal
+details that cost time, the asset scripting and the test scenarios.
+
+When asked whether a project has enough animations for a kit, list the clips by name per
+ability, say which abilities have no clip (blocking without a shield and spell-casting poses are
+the usual gaps), and say plainly if you have only read names and not watched them.
+
 ## Example files
 
-- `examples/combo/SwordComboLibrary.h/.cpp`: the click gate, the move-cancel check and the buffer.
-- `examples/combo/SwordComboWindowNotifyState.h/.cpp`: the window notify and the buffered replay.
-- `examples/combo/SwordFaceAimNotifyState.h/.cpp`: turn toward the aim during the wind-up.
-- `examples/combo/wire_combo.py`: adds the Branch gates and the buffered-click event to a Blueprint.
-- `examples/combo/combo_clicks.py`: the click-driven play test. Set `OUT`, `MONTAGE` and `CLICK`.
+All under `examples/combat/`. `source/` goes in the game module; `scripts/` run in the editor.
+
+- `source/SwordComboLibrary.h/.cpp`: the click gate, the move-cancel check, the buffer, and the
+  cancel-window lookup the abilities share.
+- `source/SwordComboWindowNotifyState.h/.cpp`: the combo window notify.
+- `source/SwordCancelWindowNotifyState.h/.cpp`: the cancel window notify.
+- `source/SwordAbilityComponent.h/.cpp`: the ability rows, commitment, buffer, cooldowns,
+  Enhanced Input binding, dash, hold, double jump.
+- `source/SwordFaceAimNotifyState.h/.cpp`: turn toward the aim during a combo wind-up.
+- `scripts/wire_combo.py`: adds the Branch gates and the buffered-click event to a Blueprint.
+- `scripts/combo_clicks.py`: the click-driven combo test. Set `OUT`, `MONTAGE` and `CLICK`.
+- `scripts/wire_abilities.py`: creates input actions, key mappings, root-motion clip copies and
+  montages, places cancel windows, and adds the component to the character.
+- `scripts/ability_test.py`: presses each ability through Enhanced Input and records a timeline.
+
+The library and the ability component depend on each other; take all of `source/` together.

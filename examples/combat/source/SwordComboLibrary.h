@@ -42,6 +42,12 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Sword Combo")
 	static bool GetSwordAttackProgress(const UAnimInstance* AnimInstance, const UAnimMontage* Montage, float& AttackStart, float& AttackEnd, float& Progress);
 
+	/** True if a Sword Combo Window or Sword Cancel Window notify on the montage covers this time. */
+	static bool InCancelWindow(const UAnimMontage* Montage, float Position);
+
+	/** If an attack click was dropped as too early within BufferTime, calls the click event on the mesh's owner. */
+	static void ReplayBufferedClick(class USkeletalMeshComponent* MeshComp, float BufferTime, FName ClickEvent);
+
 	/** True, once, if a click was dropped as too early no more than BufferTime seconds ago. */
 	static bool TakeBufferedClick(const UAnimInstance* AnimInstance, float BufferTime);
 
