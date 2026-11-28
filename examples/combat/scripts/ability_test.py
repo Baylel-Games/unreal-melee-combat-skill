@@ -1,17 +1,22 @@
-"""Play-session test of the abilities: presses each input action and records what played.
+"""Play-session test of the abilities and movement: presses inputs and records what happened.
 
   UnrealEditor.exe <Project.uproject> -ExecCmds="py <this file, forward slashes>" -RenderOffscreen -unattended -nosplash
 
+Run it from a copy in a folder whose path has no spaces: the -ExecCmds quoting breaks on one.
+
 Ability buttons go through Enhanced Input (the component's own input injection), so the real
-bindings are exercised. Attack clicks call the Blueprint's left-mouse event. Results go next to
-OUT: for each scenario, a timeline of what was playing. Run it from a path without spaces; the
--ExecCmds quoting breaks on one.
+bindings are exercised. Attack clicks call the Blueprint's left-mouse event. Movement keys are
+simulated with AddMovementInput, which is what the Blueprint's Move graph calls. Results go next
+to this file as ability_test.result.txt: for each scenario a timeline of what was playing, and
+how the character moved. Scenarios with a "shot" step also save a picture next to the results.
 """
+import os
 import traceback
 
 import unreal
 
-OUT = "C:/path/to/ability_test.result.txt"      # where the results go: set this (a path without spaces)
+HERE = os.path.dirname(__file__).replace("\\", "/") if "__file__" in globals() else "."
+OUT = HERE + "/ability_test.result.txt"
 COMBO = "/Game/ThirdPerson/Animations/AM_SwordV1_Combo"
 CLICK = "InpActEvt_LeftMouseButton_K2Node_InputKeyEvent_0"
 out = open(OUT, "w", encoding="utf-8")
@@ -30,31 +35,59 @@ def jump(t):
     return [(t, ("jump", True)), (t + 0.15, ("jump", False))]
 
 
-# name, steps [(time, action)], how long to watch
+def push(direction, t, until):
+    return [(t, ("move", direction)), (until, ("move", None))]
+
+
+def shot(name, t):
+    return [(t, ("shot", name))]
+
+
+# name, steps [(seconds since the scenario began, action)], how long to watch
 SCENARIOS = [
+    # movement and facing
+    ("Push forward (W) for 1 s", push("forward", 0, 1.0), 1.3),
+    ("Push back (S) for 1 s", push("back", 0, 1.0) + shot("strafe_back", 0.7), 1.3),
+    ("Push left (A) for 1 s", push("left", 0, 1.0) + shot("strafe_left", 0.7), 1.3),
+    ("Push right (D) for 1 s", push("right", 0, 1.0), 1.3),
+    ("Camera turns 90 degrees, no keys", [(0, ("look", 90.0))], 1.0),
+    ("Camera turns 90 degrees while pushing left", push("left", 0, 1.2) + [(0.3, ("look", 90.0))], 1.5),
+    # block
+    ("Block held, standing", tap("Block", 0, hold=1.2) + shot("block_stand", 0.8), 2.0),
+    ("Block held while pushing forward", tap("Block", 0, hold=1.5) + push("forward", 0.2, 1.4) + shot("block_walk", 1.0), 2.2),
+    ("Block held while pushing left", tap("Block", 0, hold=1.5) + push("left", 0.2, 1.4), 2.2),
+    ("Push forward for 1 s again (speed back to normal)", push("forward", 0, 1.0), 1.3),
+    ("Block held, click at 0.5", tap("Block", 0, hold=1.5) + click(0.5), 2.4),
+    ("Block held, jump at 0.5", tap("Block", 0, hold=1.2) + jump(0.5), 1.8),
+    # jumps
+    ("Jump, no keys", jump(0), 1.6),
+    ("Jump while pushing left (A + Space)", push("left", 0, 1.2) + jump(0.3) + shot("jump_left", 0.6), 1.9),
+    ("Jump while pushing right (D + Space)", push("right", 0, 1.2) + jump(0.3) + shot("jump_right", 0.6), 1.9),
+    ("Jump while pushing forward", push("forward", 0, 1.2) + jump(0.3), 1.9),
+    ("Jump, jump again at 0.35", jump(0) + jump(0.35), 2.0),
+    ("Jump left, then jump again right", push("left", 0, 0.5) + jump(0.2) + push("right", 0.5, 1.2) + jump(0.6), 2.2),
+    ("Jump, Q at 0.3 (not allowed in the air)", jump(0) + tap("SpecialQ", 0.3), 1.8),
+    ("Jump, Shift at 0.3 (air dash)", jump(0) + tap("Dash", 0.3), 1.9),
+    # abilities
     ("Q", tap("SpecialQ", 0), 2.0),
     ("Q, then Q again at 1.6 (cooldown is 3 s)", tap("SpecialQ", 0) + tap("SpecialQ", 1.6), 2.6),
     ("E", tap("SpecialE", 0), 2.7),
     ("R, then Shift at 1.0 and a click at 1.5", tap("Ultimate", 0) + tap("Dash", 1.0) + click(1.5), 4.6),
-    ("Shift, no direction held", tap("Dash", 0), 1.4),
-    ("Shift while pushing right", [(0, ("move", "right"))] + tap("Dash", 0.2) + [(0.6, ("move", None))], 1.5),
+    ("Shift, no direction held", tap("Dash", 0), 1.6),
+    ("Shift while pushing right", push("right", 0, 0.6) + tap("Dash", 0.2), 1.8),
+    ("Shift while pushing back", push("back", 0, 0.6) + tap("Dash", 0.2), 1.8),
     ("Q, then Shift at 0.3", tap("SpecialQ", 0) + tap("Dash", 0.3), 1.8),
     ("Shift, then Q at 0.1 (too early to be remembered)", tap("Dash", 0) + tap("SpecialQ", 0.1), 2.2),
     ("Shift, then Q at 0.3 (remembered until the dash opens)", tap("Dash", 0) + tap("SpecialQ", 0.3), 2.4),
-    ("Block held for 1.2 s", tap("Block", 0, hold=1.2), 2.0),
-    ("Block held, click at 0.5", tap("Block", 0, hold=1.5) + click(0.5), 2.4),
     ("Q, click at 0.2 (committed, too early)", tap("SpecialQ", 0) + click(0.2), 2.2),
     ("Q, click at 0.7 (just before it opens)", tap("SpecialQ", 0) + click(0.7), 2.4),
     ("Click, Shift at 0.3, click at 1.6", click(0) + tap("Dash", 0.3) + click(1.6), 3.4),
     ("Click, Q at 0.3 (waits for the combo window)", click(0) + tap("SpecialQ", 0.3), 2.2),
     ("Click, Q at 0.05 (too early)", click(0) + tap("SpecialQ", 0.05), 1.8),
-    ("Jump, jump again at 0.35", jump(0) + jump(0.35), 2.0),
-    ("Jump once (for comparison)", jump(0), 1.6),
-    ("Jump, Q at 0.3 (not allowed in the air)", jump(0) + tap("SpecialQ", 0.3), 1.8),
-    ("Jump, Shift at 0.3 (air dash)", jump(0) + tap("Dash", 0.3), 1.9),
-    ("Q with a move key held throughout", [(0, ("move", "forward"))] + tap("SpecialQ", 0) + [(1.6, ("move", None))], 1.9),
+    ("Q with a move key held throughout", push("forward", 0, 1.6) + tap("SpecialQ", 0), 1.9),
     ("Q, jump at 0.3 (committed)", tap("SpecialQ", 0) + jump(0.3), 1.8),
     ("Combo: clicks at 0, 0.56 and 1.65 (inside each window)", click(0) + click(0.56) + click(1.65), 4.0),
+    ("Combo with the camera turned 90 degrees before each hit", click(0) + [(0.3, ("look", 90.0))] + click(0.56) + click(1.65), 4.0),
 ]
 
 
@@ -77,6 +110,10 @@ def go(phase):
     S["phase"], S["mark"] = phase, S["t"]
 
 
+def turn(a, b):
+    return (b - a + 180.0) % 360.0 - 180.0
+
+
 def do(action, pawn, comp):
     kind = action[0]
     if kind == "input":
@@ -88,20 +125,33 @@ def do(action, pawn, comp):
     elif kind == "jump":
         pawn.jump() if action[1] else pawn.stop_jumping()
     elif kind == "move":
-        S["move"] = None if action[1] is None else (pawn.get_actor_right_vector() if action[1] == "right" else pawn.get_actor_forward_vector())
+        # a key is relative to the camera, like the Blueprint's Move graph
+        S["move"] = action[1]
+    elif kind == "look":
+        pc = pawn.get_controller()
+        rot = pc.get_control_rotation()
+        rot.yaw += action[1]
+        pc.set_control_rotation(rot)
+    elif kind == "shot":
+        try:
+            unreal.AutomationLibrary.take_high_res_screenshot(960, 540, "%s/shot_%s.png" % (HERE, action[1]))
+        except Exception as e:  # noqa: BLE001
+            log("   screenshot failed:", e)
 
 
 def playing(anim, comp, combo):
     active = str(comp.get_active_ability())
+    montage = anim.get_current_active_montage()
+    if montage == combo:
+        return str(anim.montage_get_current_section(combo))
     if active != "None":
         return active
-    montage = anim.get_current_active_montage()
-    if not montage:
-        return "-"
-    return str(anim.montage_get_current_section(combo)) if montage == combo else montage.get_name()
+    return montage.get_name() if montage else "-"
 
 
 def step(dt):
+    # a hitch (the first screenshot compiles shaders) must not eat a scenario's time
+    dt = min(dt, 0.05)
     S["t"] += dt
     age = S["t"] - S["mark"]
     if S["phase"] == "boot":
@@ -121,13 +171,20 @@ def step(dt):
     comp = pawn.get_component_by_class(unreal.SwordAbilityComponent)
     move = pawn.character_movement
     if S["move"]:
-        pawn.add_movement_input(S["move"], 1.0)
+        yaw = unreal.Rotator(0.0, pawn.get_controller().get_control_rotation().yaw, 0.0)
+        fwd, right = yaw.get_forward_vector(), yaw.get_right_vector()
+        pawn.add_movement_input({"forward": fwd, "back": fwd * -1.0, "right": right, "left": right * -1.0}[S["move"]], 1.0)
 
-    if S["phase"] == "settle" and age > 2.0:
-        log("character: jump_max_count=%d air_control=%.2f component=%s" % (
-            pawn.get_editor_property("jump_max_count"), move.get_editor_property("air_control"), comp.get_name() if comp else None))
+    if S["phase"] == "settle" and age > 0.5 and "warm" not in S:
+        S["warm"] = True
+        do(("shot", "warmup"), pawn, comp)
+    if S["phase"] == "settle" and age > 4.0:
+        log("character: jump_max_count=%d air_control=%.2f orient_to_movement=%s controller_desired_rotation=%s walk_speed=%.0f" % (
+            pawn.get_editor_property("jump_max_count"), move.get_editor_property("air_control"),
+            move.get_editor_property("orient_rotation_to_movement"), move.get_editor_property("use_controller_desired_rotation"),
+            move.get_editor_property("max_walk_speed")))
         if not comp:
-            finish(); return
+            log("no SwordAbilities component"); finish(); return
         S["i"] = -1
         go("rest")
     elif S["phase"] == "rest":
@@ -145,7 +202,8 @@ def step(dt):
             pawn.set_actor_location_and_rotation(S["home"][0], S["home"][1], False, True)
             pawn.get_controller().set_control_rotation(S["home"][1])
             S.update(steps=sorted(steps, key=lambda s: s[0]), timeline=[], start=pawn.get_actor_location(),
-                     yaw=pawn.get_actor_rotation().yaw, top=0.0, jumps=0, blocked=False, idle=0.0, move=None)
+                     yaw=pawn.get_actor_rotation().yaw, top=0.0, jumps=0, blocked=False, idle=0.0, move=None,
+                     lean=[0.0, 0.0], fastest=0.0)
             log("SCENARIO", name)
             go("run")
     if S["phase"] == "run":
@@ -160,16 +218,24 @@ def step(dt):
         S["top"] = max(S["top"], loc.z - S["start"].z)
         S["jumps"] = max(S["jumps"], pawn.get_editor_property("jump_current_count"))
         S["blocked"] = S["blocked"] or comp.is_blocking()
+        vel = pawn.get_velocity()
+        S["fastest"] = max(S["fastest"], (vel.x ** 2 + vel.y ** 2) ** 0.5)
+        # how far the head sits to the character's right of its feet (negative = leaning left)
+        head = pawn.mesh.get_socket_location("head")
+        side = (head - loc).dot(pawn.get_actor_right_vector())
+        S["lean"] = [min(S["lean"][0], side), max(S["lean"][1], side)]
         if age >= watch:
             for a in SCENARIOS[S["i"]][1]:
                 if a[1][0] == "input":
                     comp.inject_ability_input(a[1][1], False)
             S["move"] = None
-            flat = unreal.Vector(loc.x - S["start"].x, loc.y - S["start"].y, 0.0)
+            home_yaw = unreal.Rotator(0.0, S["yaw"], 0.0)
+            delta = loc - S["start"]
             log("   played: " + ", ".join("%s @%.2f" % (n, t) for n, t in S["timeline"]))
-            log("   moved %.0f cm, rose %.0f cm, jumps %d, turned %.0f deg, blocking seen: %s" % (
-                flat.length(), S["top"], S["jumps"],
-                (pawn.get_actor_rotation().yaw - S["yaw"] + 180.0) % 360.0 - 180.0, S["blocked"]))
+            log("   moved %.0f cm forward, %.0f cm right; top speed %.0f; rose %.0f cm; jumps %d; body turned %.0f deg; camera turned %.0f deg" % (
+                delta.dot(home_yaw.get_forward_vector()), delta.dot(home_yaw.get_right_vector()), S["fastest"], S["top"], S["jumps"],
+                turn(S["yaw"], pawn.get_actor_rotation().yaw), turn(S["yaw"], pawn.get_controller().get_control_rotation().yaw)))
+            log("   head offset left/right of feet: %.0f to %.0f cm; blocking seen: %s" % (S["lean"][0], S["lean"][1], S["blocked"]))
             go("rest")
 
 

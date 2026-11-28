@@ -5,7 +5,8 @@ description: >-
   combo window authored on the animation montage, an input buffer, cancel priority between the
   next attack and movement, one chain per swing. Abilities: block, special attacks, dash,
   ultimate and double jump as rows on one component, each a montage with a cancel window,
-  cooldown and interrupt rules, bound through Enhanced Input. Includes working C++, scripts that
+  cooldown and interrupt rules, bound through Enhanced Input. Combat locomotion: always facing
+  the camera and strafing, walking under a raised block, sideways jumps. Includes working C++, scripts that
   create the input actions and montages and wire the Blueprint headlessly (no hand-clicking in
   the editor), and play-session tests that press the real inputs and report what played. Use
   whenever the user works on sword, melee or character combat in an Unreal project: attack
@@ -13,12 +14,14 @@ description: >-
   too strict, mashing completing a combo, movement cancelling attacks, binding keys to attack or
   skill animations, special or ultimate abilities, cooldowns, blocking, dashing or dodging,
   dash-cancelling, double jump, air control, animation commitment, root-motion lunges, turning
-  attacks toward the aim, or whether a set of animations is enough for a fight kit. Use it even
+  attacks toward the aim, the character facing the mouse or camera while moving, strafing,
+  legs or body turning sideways when moving with A/S/D, moving while blocking, directional
+  jumps, or whether a set of animations is enough for a fight kit. Use it even
   when they describe a timing rule in their own words ("only chain if I click in the last
   20%"): the structure is known and should not be tuned by trial. Verified on UE 5.8; Blueprint
   graph scripting needs the engine's experimental EditorToolset plugin (shipped with 5.8). Not
   for Niagara effects on attacks (use unreal-vfx), damage and health systems, AI, retargeting,
-  blend spaces or locomotion state machines.
+  or building locomotion state machines from scratch.
 ---
 
 # Unreal melee combat: combo timing and abilities
@@ -211,6 +214,13 @@ When asked whether a project has enough animations for a kit, list the clips by 
 ability, say which abilities have no clip (blocking without a shield and spell-casting poses are
 the usual gaps), and say plainly if you have only read names and not watched them.
 
+## Combat locomotion
+
+Facing the camera while strafing, walking slowly under a raised block, and left and right jump
+animations are in `references/locomotion.md`. Read it before touching any of them: the movement
+settings are four lines, but the template's sideways clips twist the body, a block needs an
+upper-body slot rather than walk clips, and both are only caught by looking at stills.
+
 ## Example files
 
 All under `examples/combat/`. `source/` goes in the game module; `scripts/` run in the editor.
@@ -220,12 +230,18 @@ All under `examples/combat/`. `source/` goes in the game module; `scripts/` run 
 - `source/SwordComboWindowNotifyState.h/.cpp`: the combo window notify.
 - `source/SwordCancelWindowNotifyState.h/.cpp`: the cancel window notify.
 - `source/SwordAbilityComponent.h/.cpp`: the ability rows, commitment, buffer, cooldowns,
-  Enhanced Input binding, dash, hold, double jump.
+  Enhanced Input binding, dash, hold, double jump, facing the camera, strafe and hold walking
+  speeds, sideways jump montages.
 - `source/SwordFaceAimNotifyState.h/.cpp`: turn toward the aim during a combo wind-up.
 - `scripts/wire_combo.py`: adds the Branch gates and the buffered-click event to a Blueprint.
 - `scripts/combo_clicks.py`: the click-driven combo test. Set `OUT`, `MONTAGE` and `CLICK`.
 - `scripts/wire_abilities.py`: creates input actions, key mappings, root-motion clip copies and
   montages, places cancel windows, and adds the component to the character.
-- `scripts/ability_test.py`: presses each ability through Enhanced Input and records a timeline.
+- `scripts/wire_strafe.py`: swaps true strafe clips into the walk/run blend space and sets the
+  strafe speed from the clips' measured ground speed.
+- `scripts/wire_locomotion.py`: generates left and right jump clips, moves the block montage to
+  the upper-body slot, and sets the jump montages and the block's walking speed.
+- `scripts/ability_test.py`: presses abilities through Enhanced Input, pushes movement, turns the
+  camera, records a timeline and movement per scenario, and saves stills.
 
 The library and the ability component depend on each other; take all of `source/` together.

@@ -69,9 +69,10 @@ then leave them for the designer to drag. Say that the starting values are guess
   montage; the first jump belongs to the anim blueprint.
 - **Looping a hold** needs no special montage: `Montage_SetNextSection(Section, Section)` at
   play time.
-- **Skeletons.** Pack clips usually sit on the pack's own copy of the mannequin skeleton. They
-  played on the project's character here with no compatible-skeleton setup, but confirm it:
-  the test's timeline shows whether each montage actually played.
+- **Skeletons.** Pack clips usually sit on the pack's own copy of the mannequin skeleton. As
+  montages they played on the project's character here with no compatible-skeleton setup, but
+  confirm it: the test's timeline shows whether each montage actually played. Putting them in a
+  blend space is different; see `locomotion.md`.
 - **Expose events** (`OnAbilityStarted`, `OnAbilityEnded`) so effects and sound can hook in later.
 
 ## Scripting the assets
@@ -120,6 +121,7 @@ Rows worth running, each of which caught something:
 | Special, then dash | dash cuts it |
 | Dash, then a special far too early / shortly before the window | dropped / fires as it opens |
 | Block held; block held then click | up while held; attack comes out |
+| Block held while moving, facing and strafing, sideways jumps | see `locomotion.md` |
 | Special, then a click early / just before the window | ignored / combo starts as it opens |
 | Click, dash, click | attack cut by dash, new combo starts |
 | Click, then a special shortly before the combo window | special replaces the next hit |

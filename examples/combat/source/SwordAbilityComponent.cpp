@@ -34,15 +34,44 @@ void USwordAbilityComponent::BeginPlay()
 	if (UCharacterMovementComponent* Movement = Character->GetCharacterMovement())
 	{
 		Movement->AddTickPrerequisiteComponent(this);
+		BaseWalkSpeed = Movement->MaxWalkSpeed;
 		if (AirControl >= 0.f)
 		{
 			Movement->AirControl = AirControl;
+		}
+		if (bFaceCamera)
+		{
+			// Strafing: the body follows the camera and the legs follow the movement direction.
+			Movement->bOrientRotationToMovement = false;
+			Movement->bUseControllerDesiredRotation = true;
+			Movement->RotationRate.Yaw = FaceCameraTurnRate;
+			Character->bUseControllerRotationYaw = false;
 		}
 	}
 	if (MaxJumps > 0)
 	{
 		Character->JumpMaxCount = MaxJumps;
 	}
+}
+
+bool USwordAbilityComponent::IsJumpMontage(const UAnimMontage* Montage) const
+{
+	return Montage && (Montage == DoubleJumpMontage || Montage == JumpLeftMontage || Montage == JumpRightMontage);
+}
+
+void USwordAbilityComponent::FinishActive(bool bCutShort)
+{
+	if (!Abilities.IsValidIndex(ActiveIndex))
+	{
+		return;
+	}
+	const FName Ended = Abilities[ActiveIndex].Name;
+	ActiveIndex = INDEX_NONE;
+	if (Character)
+	{
+		Character->SetAnimRootMotionTranslationScale(1.f);
+	}
+	OnAbilityEnded.Broadcast(Ended, bCutShort);
 }
 
 double USwordAbilityComponent::Now() const
@@ -129,7 +158,7 @@ bool USwordAbilityComponent::CanStart(int32 Index) const
 
 	// Something this component did not start, such as the attack combo.
 	const UAnimMontage* Other = Anim->GetCurrentActiveMontage();
-	if (!Other || Other == DoubleJumpMontage || Ability.bInterruptsActions)
+	if (!Other || IsJumpMontage(Other) || Ability.bInterruptsActions)
 	{
 		return true;
 	}
@@ -143,9 +172,12 @@ void USwordAbilityComponent::Start(int32 Index)
 
 	if (Abilities.IsValidIndex(ActiveIndex))
 	{
-		const FName Previous = Abilities[ActiveIndex].Name;
-		ActiveIndex = INDEX_NONE;
-		OnAbilityEnded.Broadcast(Previous, true);
+		// A hold sits in its own montage slot, so the next montage does not stop it by itself.
+		if (Abilities[ActiveIndex].Kind == ESwordAbilityKind::Hold)
+		{
+			Anim->Montage_Stop(0.15f, Abilities[ActiveIndex].Montage);
+		}
+		FinishActive(true);
 	}
 
 	if (Ability.Kind == ESwordAbilityKind::Dash)
@@ -287,11 +319,7 @@ void USwordAbilityComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	// Has the active ability's animation ended, or been replaced by something else?
 	if (Abilities.IsValidIndex(ActiveIndex) && !Anim->Montage_IsActive(Abilities[ActiveIndex].Montage))
 	{
-		const FSwordAbility& Ended = Abilities[ActiveIndex];
-		const bool bCutShort = Anim->GetCurrentActiveMontage() != nullptr;
-		ActiveIndex = INDEX_NONE;
-		Character->SetAnimRootMotionTranslationScale(1.f);
-		OnAbilityEnded.Broadcast(Ended.Name, bCutShort);
+		FinishActive(Anim->GetCurrentActiveMontage() != nullptr);
 	}
 
 	if (Abilities.IsValidIndex(ActiveIndex))
@@ -302,9 +330,19 @@ void USwordAbilityComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		const bool bOpen = !bHold && ActiveInCancelWindow();
 		const bool bWantsMove = !Character->GetPendingMovementInputVector().IsNearlyZero(0.01);
 
-		if (bHold && HeldIndex != ActiveIndex)
+		const UAnimMontage* Latest = Anim->GetCurrentActiveMontage();
+		if (bHold && (HeldIndex != ActiveIndex || (Latest && Latest != Montage && !IsJumpMontage(Latest))))
 		{
+			// Let go, or an attack started over the top of it.
 			Anim->Montage_Stop(0.2f, Montage);
+		}
+		else if (bHold)
+		{
+			if (Ability.HoldWalkSpeed <= 0.f)
+			{
+				Character->ConsumeMovementInputVector();
+			}
+			Character->StopJumping();
 		}
 		else if (bOpen && (bWantsMove || Character->bPressedJump))
 		{
@@ -330,6 +368,28 @@ void USwordAbilityComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		}
 	}
 
+	// Walking speed: slow under a hold, strafe speed when not heading forward, else the run speed.
+	if (UCharacterMovementComponent* Movement = Character->GetCharacterMovement())
+	{
+		float Speed = BaseWalkSpeed;
+		const FVector Wish = Character->GetPendingMovementInputVector().GetSafeNormal2D();
+		if (Abilities.IsValidIndex(ActiveIndex) && Abilities[ActiveIndex].Kind == ESwordAbilityKind::Hold && Abilities[ActiveIndex].HoldWalkSpeed > 0.f)
+		{
+			Speed = Abilities[ActiveIndex].HoldWalkSpeed;
+		}
+		else if (bFaceCamera && StrafeSpeed > 0.f && !Wish.IsNearlyZero())
+		{
+			const float Angle = FMath::RadiansToDegrees(FMath::Acos(FVector::DotProduct(Wish, Character->GetActorForwardVector())));
+			Speed = Angle <= ForwardRunAngle ? BaseWalkSpeed : FMath::Min(StrafeSpeed, BaseWalkSpeed);
+		}
+		else if (bFaceCamera && StrafeSpeed > 0.f)
+		{
+			// No key down: keep the current limit so a strafe coasts to a stop at strafe speed.
+			Speed = Movement->MaxWalkSpeed;
+		}
+		Movement->MaxWalkSpeed = FMath::FInterpConstantTo(Movement->MaxWalkSpeed, Speed, DeltaTime, 2400.f);
+	}
+
 	// A remembered press starts the moment it can.
 	if (Abilities.IsValidIndex(BufferedIndex))
 	{
@@ -344,11 +404,28 @@ void USwordAbilityComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		}
 	}
 
-	// The second jump gets its own animation; the first is the animation blueprint's.
+	// Jumps: a sideways jump and the second jump get their own animation; a plain first jump is
+	// the animation blueprint's.
+	UAnimMontage* Current = Anim->GetCurrentActiveMontage();
 	const int32 JumpCount = Character->JumpCurrentCount;
-	if (JumpCount > LastJumpCount && JumpCount >= 2 && DoubleJumpMontage && !Abilities.IsValidIndex(ActiveIndex) && !Anim->GetCurrentActiveMontage())
+	if (JumpCount > LastJumpCount && !Abilities.IsValidIndex(ActiveIndex) && (!Current || IsJumpMontage(Current)))
 	{
-		Anim->Montage_Play(DoubleJumpMontage, 1.f);
+		const FVector Wish = Character->GetLastMovementInputVector().GetSafeNormal2D();
+		const float Side = FVector::DotProduct(Wish, Character->GetActorRightVector());
+		UAnimMontage* Jump = Side < -0.6f ? JumpLeftMontage : Side > 0.6f ? JumpRightMontage : nullptr;
+		if (!Jump && JumpCount >= 2)
+		{
+			Jump = DoubleJumpMontage;
+		}
+		if (Jump)
+		{
+			Anim->Montage_Play(Jump, 1.f);
+		}
+	}
+	else if (IsJumpMontage(Current) && Character->GetCharacterMovement() && !Character->GetCharacterMovement()->IsFalling())
+	{
+		// Landed before the jump animation finished.
+		Anim->Montage_Stop(0.15f, Current);
 	}
 	LastJumpCount = JumpCount;
 }

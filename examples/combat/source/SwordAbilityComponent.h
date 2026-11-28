@@ -61,6 +61,10 @@ struct FSwordAbility
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability", meta = (ClampMin = "0", ClampMax = "3"))
 	float RootMotionScale = 1.f;
 
+	/** Walking speed while a Hold ability is up, in cm/s. 0 roots the character. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability", meta = (ClampMin = "0"))
+	float HoldWalkSpeed = 0.f;
+
 	/** Turn toward where the camera looks: at the start for an action, all the time for a hold. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability")
 	bool bFaceAim = true;
@@ -102,6 +106,29 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Abilities", meta = (ClampMin = "0"))
 	float AimTurnTime = 0.25f;
 
+	/**
+	 * The character always faces where the camera looks and strafes: A, S and D move the legs
+	 * sideways and backwards without turning the body. Off leaves the character's own setting.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Facing")
+	bool bFaceCamera = true;
+
+	/** How fast the body follows the camera, in degrees per second. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Facing", meta = (ClampMin = "30", EditCondition = "bFaceCamera"))
+	float FaceCameraTurnRate = 720.f;
+
+	/**
+	 * Top speed when moving sideways or backwards while facing the camera, in cm/s. Running
+	 * forward keeps the character's own walk speed. Match it to the strafe animations, or the feet
+	 * slide. 0 means no limit.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Facing", meta = (ClampMin = "0", EditCondition = "bFaceCamera"))
+	float StrafeSpeed = 300.f;
+
+	/** Movement within this many degrees of straight ahead counts as running forward. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Facing", meta = (ClampMin = "0", ClampMax = "180", EditCondition = "bFaceCamera"))
+	float ForwardRunAngle = 60.f;
+
 	/** Jumps before landing. 2 is a double jump. 0 leaves the character's own setting. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jumping", meta = (ClampMin = "0"))
 	int32 MaxJumps = 2;
@@ -113,6 +140,14 @@ public:
 	/** Played on the second and later jumps. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jumping")
 	TObjectPtr<UAnimMontage> DoubleJumpMontage;
+
+	/** Played on any jump made while pushing left (A). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jumping")
+	TObjectPtr<UAnimMontage> JumpLeftMontage;
+
+	/** Played on any jump made while pushing right (D). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jumping")
+	TObjectPtr<UAnimMontage> JumpRightMontage;
 
 	UPROPERTY(BlueprintAssignable, Category = "Abilities")
 	FSwordAbilityStarted OnAbilityStarted;
@@ -162,6 +197,8 @@ private:
 	void BindInput();
 	UAnimInstance* GetAnimInstance() const;
 	bool ActiveInCancelWindow() const;
+	bool IsJumpMontage(const UAnimMontage* Montage) const;
+	void FinishActive(bool bCutShort);
 	double Now() const;
 
 	UPROPERTY(Transient)
@@ -176,4 +213,5 @@ private:
 	int32 BufferedIndex = INDEX_NONE;
 	double BufferedAt = 0.0;
 	int32 LastJumpCount = 0;
+	float BaseWalkSpeed = 0.f;
 };
