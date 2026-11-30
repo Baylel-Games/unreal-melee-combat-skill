@@ -15,6 +15,12 @@ strafes (shoulders and hips within 8 degrees of forward), so this swaps them in:
   sideways and backwards use the same strafe clips. The SwordAbilities component limits sideways
   and backward speed to Strafe Speed, so that row is only passed through briefly.
 
+- a slow row (speed 150): the same clips at close to their own speed. Without it, any speed
+  below the walk row is a mix of the walk clip and the idle. A blend space stretches the cycle
+  toward the longer clip, and the idle is several times longer than a step cycle, so the legs
+  move far too slowly for the ground covered. Walking while blocking uses this row: the Block
+  ability's walking speed is set to it.
+
 The pack's clips are on their own copy of the mannequin skeleton, so that skeleton is added to
 SK_Mannequin's compatible skeletons (the engine's own way to share animations between them).
 """
@@ -30,6 +36,7 @@ WALK_ROOT_MOTION = "/Game/BCD_Anims/Animations/CoolSwordV1/Manny_UE5/RootMotion/
 BLUEPRINT = "/Game/ThirdPerson/Blueprints/BP_ThirdPersonCharacter"
 BY_DIRECTION = {0: "F", 45: "FR", 90: "R", 135: "BR", 180: "B", -180: "B", -135: "BL", -90: "L", -45: "FL"}
 WALK_ROW, RUN_ROW = 300.0, 600.0
+SLOW_ROW = 150.0                # must be a grid line of the speed axis (0..600 in 4 steps)
 MAX_RATE = 1.7                  # do not speed a clip up more than this
 
 AL = unreal.AnimationLibrary
@@ -86,6 +93,25 @@ def main():
         bs.set_editor_property("sample_data", samples)
         EAL.save_asset(BLEND_SPACE, only_if_is_dirty=False)
         report.append("blend space: %d samples now use the strafe clips" % changed)
+    samples = list(bs.get_editor_property("sample_data"))
+    if any(abs(s.get_editor_property("sample_value").y - SLOW_ROW) < 1.0 for s in samples):
+        report.append("blend space: already has the slow row")
+    else:
+        for direction, suffix in sorted(BY_DIRECTION.items()):
+            s = unreal.BlendSample()
+            s.set_editor_property("animation", unreal.load_asset(WALK % suffix))
+            s.set_editor_property("sample_value", unreal.Vector(float(direction), SLOW_ROW, 0.0))
+            s.set_editor_property("rate_scale", SLOW_ROW / speed)
+            samples.append(s)
+        bs.set_editor_property("sample_data", samples)
+        EAL.save_asset(BLEND_SPACE, only_if_is_dirty=False)
+        report.append("blend space: added a slow row at speed %.0f (%d samples)" % (SLOW_ROW, len(BY_DIRECTION)))
+    # Changing samples by script does not rebuild the data the blend space interpolates with
+    # (the editor only does that from its own blend space window), so added samples would be
+    # stored but never played. The project's C++ helper rebuilds it.
+    valid = unreal.SwordAssetTools.rebuild_blend_space(bs)
+    EAL.save_asset(BLEND_SPACE, only_if_is_dirty=False)
+    report.append("blend space: rebuilt, %d of %d samples valid" % (valid, len(bs.get_editor_property("sample_data"))))
     for s in bs.get_editor_property("sample_data"):
         value, clip = s.get_editor_property("sample_value"), s.get_editor_property("animation")
         valid = s.get_editor_property("is_valid") if hasattr(s, "is_valid") else "?"
@@ -101,6 +127,12 @@ def main():
         obj = lib.get_object(sds.k2_find_subobject_data_from_handle(handle))
         if obj and isinstance(obj, unreal.SwordAbilityComponent):
             obj.set_editor_property("strafe_speed", round(strafe))
+            rows = list(obj.get_editor_property("abilities"))
+            for row in rows:
+                if row.kind == unreal.SwordAbilityKind.HOLD and row.hold_walk_speed > 0.0:
+                    row.set_editor_property("hold_walk_speed", SLOW_ROW)
+                    report.append("component: %s walks at %.0f cm/s" % (row.name, SLOW_ROW))
+            obj.set_editor_property("abilities", rows)
             report.append("component: strafe_speed=%.0f forward_run_angle=%.0f" % (
                 obj.get_editor_property("strafe_speed"), obj.get_editor_property("forward_run_angle")))
     unreal.BlueprintEditorLibrary.compile_blueprint(bp)

@@ -6,7 +6,9 @@ description: >-
   next attack and movement, one chain per swing. Abilities: block, special attacks, dash,
   ultimate and double jump as rows on one component, each a montage with a cancel window,
   cooldown and interrupt rules, bound through Enhanced Input. Combat locomotion: always facing
-  the camera and strafing, walking under a raised block, sideways jumps. Includes working C++, scripts that
+  the camera and strafing, walking under a raised block, sideways jumps. Hit detection for
+  swords, fists and feet. Two-player network play on a listen server with server-decided damage,
+  blocking, directional hit reactions, knock-out and respawn. Includes working C++, scripts that
   create the input actions and montages and wire the Blueprint headlessly (no hand-clicking in
   the editor), and play-session tests that press the real inputs and report what played. Use
   whenever the user works on sword, melee or character combat in an Unreal project: attack
@@ -16,12 +18,16 @@ description: >-
   dash-cancelling, double jump, air control, animation commitment, root-motion lunges, turning
   attacks toward the aim, the character facing the mouse or camera while moving, strafing,
   legs or body turning sideways when moving with A/S/D, moving while blocking, directional
-  jumps, or whether a set of animations is enough for a fight kit. Use it even
+  jumps, air attacks killing a jump, floaty jumps, a dash that slides or needs in-place clips,
+  swapping a combo's attacks for other clips, hit detection, damage and health, hit reactions,
+  stagger, knock-down, making the fight work for two players or over the network, or whether a
+  set of animations is enough for a fight kit. Use it even
   when they describe a timing rule in their own words ("only chain if I click in the last
   20%"): the structure is known and should not be tuned by trial. Verified on UE 5.8; Blueprint
   graph scripting needs the engine's experimental EditorToolset plugin (shipped with 5.8). Not
-  for Niagara effects on attacks (use unreal-vfx), damage and health systems, AI, retargeting,
-  or building locomotion state machines from scratch.
+  for Niagara effects on attacks (use unreal-vfx), AI, retargeting, the Gameplay Ability
+  System, dedicated servers or lag compensation, or building locomotion state machines from
+  scratch.
 ---
 
 # Unreal melee combat: combo timing and abilities
@@ -82,7 +88,9 @@ normal. If mashing should be punished, shorten the buffer.
 1. **Read what exists.** Dump the montage's sections and notifies and the Blueprint's attack
    graph (see "Scripting the Blueprint and montage"). Find where a click is handled and where
    movement cancels an attack.
-2. **Add the C++** from `examples/combat/source/` and build (add `EnhancedInput` to the module's `Build.cs`). The build is refused while any editor with
+2. **Add the C++** from `examples/combat/source/` and build. The module's `Build.cs` needs
+   `EnhancedInput` and `Niagara`, plus `UnrealEd` inside `if (Target.bBuildEditor)` for the
+   script helpers. The build is refused while any editor with
    Live Coding is running: ask the user to close the editor; never close it for them.
 3. **Back up** the montage and Blueprint `.uasset` files and tell the user where.
 4. **Place the windows and wire the Blueprint** with a rerunnable script.
@@ -214,6 +222,18 @@ When asked whether a project has enough animations for a kit, list the clips by 
 ability, say which abilities have no clip (blocking without a shield and spell-casting poses are
 the usual gaps), and say plainly if you have only read names and not watched them.
 
+The reference also covers a dash moved by code (for dash clips that stay in place), lunges on
+attacks, keeping a jump's momentum through an air attack, jump gravity, and rebuilding the combo
+from other clips.
+
+## Two players, damage and hit reactions
+
+Hit detection, health, blocking, directional hit reactions, knock-out and respawn, and showing
+all of it to a second player over a listen server, are in `references/networking.md`. Read it
+before adding damage or a second player. It is a prototype layer and says so: the server
+believes the client, there is no lag compensation, and it is not the Gameplay Ability System.
+Tell the user that before they build on it.
+
 ## Combat locomotion
 
 Facing the camera while strafing, walking slowly under a raised block, and left and right jump
@@ -230,8 +250,17 @@ All under `examples/combat/`. `source/` goes in the game module; `scripts/` run 
 - `source/SwordComboWindowNotifyState.h/.cpp`: the combo window notify.
 - `source/SwordCancelWindowNotifyState.h/.cpp`: the cancel window notify.
 - `source/SwordAbilityComponent.h/.cpp`: the ability rows, commitment, buffer, cooldowns,
-  Enhanced Input binding, dash, hold, double jump, facing the camera, strafe and hold walking
-  speeds, sideways jump montages.
+  Enhanced Input binding, dash (root motion or moved by code), lunges, hold, double jump, jump
+  gravity, air momentum, camera kick and effect per ability, facing the camera, strafe and hold
+  walking speeds, sideways jump montages, and the server side of all of it.
+- `source/SwordTraceNotifyState.h/.cpp`: hit detection over a swing, for a blade or a bone;
+  damage on the server, impact effect everywhere.
+- `source/SwordNetMontageComponent.h/.cpp`: shows the owner's montages to the server and the
+  other players.
+- `source/SwordHealthComponent.h/.cpp`: server-decided health, block reduction, directional
+  reactions and stagger, knock-down, respawn.
+- `source/SwordAssetTools.h/.cpp`: editor-only helpers the scripts call: rebuild a blend space,
+  build a combo montage from clips, start a hosted play session, list its worlds.
 - `source/SwordFaceAimNotifyState.h/.cpp`: turn toward the aim during a combo wind-up.
 - `scripts/wire_combo.py`: adds the Branch gates and the buffered-click event to a Blueprint.
 - `scripts/combo_clicks.py`: the click-driven combo test. Set `OUT`, `MONTAGE` and `CLICK`.
@@ -243,5 +272,14 @@ All under `examples/combat/`. `source/` goes in the game module; `scripts/` run 
   the upper-body slot, and sets the jump montages and the block's walking speed.
 - `scripts/ability_test.py`: presses abilities through Enhanced Input, pushes movement, turns the
   camera, records a timeline and movement per scenario, and saves stills.
+- `scripts/wire_dash.py`: a code-moved dash with a clip per direction, camera kick and effect.
+- `scripts/wire_combo_clips.py`: rebuilds the combo montage from one clip per hit and places
+  its hit, aim, combo and cancel windows; sets lunges on ability rows.
+- `scripts/wire_duel.py`: adds the network and health components, sets damage per hit window,
+  adds a second PlayerStart.
+- `scripts/wire_hitreact.py`: builds reaction and knock-down montages and the reaction table.
+- `scripts/duel_test.py`: a host and a joiner in one process; drives each in its own world and
+  logs what both machines see.
+- `scripts/input_check.py`: counts the keys that really reach each action for every player.
 
-The library and the ability component depend on each other; take all of `source/` together.
+The source files depend on each other; take all of `source/` together.

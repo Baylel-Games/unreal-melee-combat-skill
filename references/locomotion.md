@@ -36,6 +36,10 @@ graph usually needs no change. The clips are the problem:
   shooter packs usually have them, often only at walk speed.
 - **Swap the samples by script** (`blend_space.sample_data`: set `animation` and `rate_scale` per
   sample, then set the array back). Back up the blend space first; it is often a template asset.
+- **Samples changed by script are stored but not played** until the blend space's interpolation
+  data is rebuilt, which the editor only does from its own blend space window. The symptom is a
+  new row that is silently ignored. The C++ helper `USwordAssetTools::RebuildBlendSpace` calls
+  `ValidateSampleData` and `ResampleData`; call it after setting `sample_data` and save again.
 - **A clip on another copy of the skeleton**: add the pack's skeleton to the character
   skeleton's `compatible_skeletons` before putting its clips in a blend space.
 - **Match speed to the clip.** Measure the clip's ground speed from the root track of its
@@ -59,8 +63,15 @@ Do not look for a "block walk" clip per direction. **Layer the block over the lo
   adding one.
 - Move the block montage's track to that slot (`slot_anim_tracks[0].slot_name`). The legs keep
   playing the strafe blend space underneath.
-- Give the Hold row a walking speed (`HoldWalkSpeed`, 200 cm/s here; 0 roots the character) and
-  stop jumps while it is up.
+- Give the Hold row a walking speed (`HoldWalkSpeed`; 0 roots the character) and stop jumps
+  while it is up.
+- **Add a slow row to the blend space at that speed.** Any speed below the walk row is otherwise
+  a mix of the walk clip and the idle. A blend space stretches the cycle toward the longer clip,
+  and an idle is several times longer than a step cycle, so the legs move far too slowly for
+  the ground covered: the character glides. A row at 150 cm/s holding the same strafe clips at
+  `rate_scale = 150 / clip speed` fixes it; set the block's walking speed to that row.
+  `wire_strafe.py` does both. Check it by counting leg cycles against distance in the test
+  (`ability_test.py` logs seconds per step cycle): about 0.6 s per cycle is a brisk walk.
 - **A montage starting in another slot may not stop the hold by itself.** When another montage
   (an attack, an ability) starts over a hold, stop the hold's montage explicitly.
 - Speed is one decision per tick in one place: hold speed, else strafe speed, else run speed.

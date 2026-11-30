@@ -50,12 +50,17 @@ SCENARIOS = [
     ("Push back (S) for 1 s", push("back", 0, 1.0) + shot("strafe_back", 0.7), 1.3),
     ("Push left (A) for 1 s", push("left", 0, 1.0) + shot("strafe_left", 0.7), 1.3),
     ("Push right (D) for 1 s", push("right", 0, 1.0), 1.3),
+    ("Push left (A) for 2.5 s (leg cycles)", push("left", 0, 2.5), 2.8),
+    ("Push forward (W) for 2 s (leg cycles)", push("forward", 0, 2.0), 2.3),
     ("Camera turns 90 degrees, no keys", [(0, ("look", 90.0))], 1.0),
+    ("Camera turns 90 degrees, then push forward", [(0, ("look", 90.0))] + push("forward", 0.4, 1.0), 1.3),
+    ("Camera turns 90 degrees, then block", [(0, ("look", 90.0))] + tap("Block", 0.4, hold=0.8), 1.6),
     ("Camera turns 90 degrees while pushing left", push("left", 0, 1.2) + [(0.3, ("look", 90.0))], 1.5),
     # block
     ("Block held, standing", tap("Block", 0, hold=1.2) + shot("block_stand", 0.8), 2.0),
-    ("Block held while pushing forward", tap("Block", 0, hold=1.5) + push("forward", 0.2, 1.4) + shot("block_walk", 1.0), 2.2),
-    ("Block held while pushing left", tap("Block", 0, hold=1.5) + push("left", 0.2, 1.4), 2.2),
+    ("Block held while pushing forward", tap("Block", 0, hold=3.8) + push("forward", 0.2, 3.7) + shot("block_walk", 1.0), 4.4),
+    ("Block held while pushing left", tap("Block", 0, hold=3.8) + push("left", 0.2, 3.7), 4.4),
+    ("Block held while pushing back", tap("Block", 0, hold=3.8) + push("back", 0.2, 3.7), 4.4),
     ("Push forward for 1 s again (speed back to normal)", push("forward", 0, 1.0), 1.3),
     ("Block held, click at 0.5", tap("Block", 0, hold=1.5) + click(0.5), 2.4),
     ("Block held, jump at 0.5", tap("Block", 0, hold=1.2) + jump(0.5), 1.8),
@@ -64,6 +69,8 @@ SCENARIOS = [
     ("Jump while pushing left (A + Space)", push("left", 0, 1.2) + jump(0.3) + shot("jump_left", 0.6), 1.9),
     ("Jump while pushing right (D + Space)", push("right", 0, 1.2) + jump(0.3) + shot("jump_right", 0.6), 1.9),
     ("Jump while pushing forward", push("forward", 0, 1.2) + jump(0.3), 1.9),
+    ("Jump while pushing forward, click at 0.45 (attack mid-air)", push("forward", 0, 1.2) + jump(0.3) + click(0.45), 1.9),
+    ("Jump, click at 0.15, then push left from 0.3 (steer during an air attack)", jump(0) + click(0.15) + push("left", 0.3, 1.0), 1.9),
     ("Jump, jump again at 0.35", jump(0) + jump(0.35), 2.0),
     ("Jump left, then jump again right", push("left", 0, 0.5) + jump(0.2) + push("right", 0.5, 1.2) + jump(0.6), 2.2),
     ("Jump, Q at 0.3 (not allowed in the air)", jump(0) + tap("SpecialQ", 0.3), 1.8),
@@ -73,7 +80,7 @@ SCENARIOS = [
     ("Q, then Q again at 1.6 (cooldown is 3 s)", tap("SpecialQ", 0) + tap("SpecialQ", 1.6), 2.6),
     ("E", tap("SpecialE", 0), 2.7),
     ("R, then Shift at 1.0 and a click at 1.5", tap("Ultimate", 0) + tap("Dash", 1.0) + click(1.5), 4.6),
-    ("Shift, no direction held", tap("Dash", 0), 1.6),
+    ("Shift, no direction held", tap("Dash", 0) + shot("dash_gust", 0.16), 1.6),
     ("Shift while pushing right", push("right", 0, 0.6) + tap("Dash", 0.2), 1.8),
     ("Shift while pushing back", push("back", 0, 0.6) + tap("Dash", 0.2), 1.8),
     ("Q, then Shift at 0.3", tap("SpecialQ", 0) + tap("Dash", 0.3), 1.8),
@@ -171,7 +178,7 @@ def step(dt):
     comp = pawn.get_component_by_class(unreal.SwordAbilityComponent)
     move = pawn.character_movement
     if S["move"]:
-        yaw = unreal.Rotator(0.0, pawn.get_controller().get_control_rotation().yaw, 0.0)
+        yaw = unreal.Rotator(roll=0.0, pitch=0.0, yaw=pawn.get_controller().get_control_rotation().yaw)
         fwd, right = yaw.get_forward_vector(), yaw.get_right_vector()
         pawn.add_movement_input({"forward": fwd, "back": fwd * -1.0, "right": right, "left": right * -1.0}[S["move"]], 1.0)
 
@@ -203,7 +210,7 @@ def step(dt):
             pawn.get_controller().set_control_rotation(S["home"][1])
             S.update(steps=sorted(steps, key=lambda s: s[0]), timeline=[], start=pawn.get_actor_location(),
                      yaw=pawn.get_actor_rotation().yaw, top=0.0, jumps=0, blocked=False, idle=0.0, move=None,
-                     lean=[0.0, 0.0], fastest=0.0)
+                     lean=[0.0, 0.0], fastest=0.0, lead=None, crossings=[], fov=0.0)
             log("SCENARIO", name)
             go("run")
     if S["phase"] == "run":
@@ -216,26 +223,51 @@ def step(dt):
             S["timeline"].append([now, age])
         loc = pawn.get_actor_location()
         S["top"] = max(S["top"], loc.z - S["start"].z)
+        if move.is_falling():
+            S["air"] = S.get("air", 0.0) + dt
         S["jumps"] = max(S["jumps"], pawn.get_editor_property("jump_current_count"))
         S["blocked"] = S["blocked"] or comp.is_blocking()
+        cam = pawn.get_component_by_class(unreal.CameraComponent)
+        S["fov"] = max(S["fov"], cam.field_of_view if cam else 0.0)
         vel = pawn.get_velocity()
         S["fastest"] = max(S["fastest"], (vel.x ** 2 + vel.y ** 2) ** 0.5)
         # how far the head sits to the character's right of its feet (negative = leaning left)
         head = pawn.mesh.get_socket_location("head")
         side = (head - loc).dot(pawn.get_actor_right_vector())
         S["lean"] = [min(S["lean"][0], side), max(S["lean"][1], side)]
+        # leg cycles: each time the left foot passes the right one in the direction of travel
+        speed = (vel.x ** 2 + vel.y ** 2) ** 0.5
+        if speed > 50.0 and not move.is_falling():
+            along = unreal.Vector(vel.x / speed, vel.y / speed, 0.0)
+            lead = (pawn.mesh.get_socket_location("foot_l") - pawn.mesh.get_socket_location("foot_r")).dot(along)
+            if S["lead"] is not None and S["lead"] <= 0.0 < lead:
+                S["crossings"].append((age, loc))
+            S["lead"] = lead
+        else:
+            S["lead"] = None
         if age >= watch:
             for a in SCENARIOS[S["i"]][1]:
                 if a[1][0] == "input":
                     comp.inject_ability_input(a[1][1], False)
             S["move"] = None
-            home_yaw = unreal.Rotator(0.0, S["yaw"], 0.0)
+            home_yaw = unreal.Rotator(roll=0.0, pitch=0.0, yaw=S["yaw"])
             delta = loc - S["start"]
             log("   played: " + ", ".join("%s @%.2f" % (n, t) for n, t in S["timeline"]))
             log("   moved %.0f cm forward, %.0f cm right; top speed %.0f; rose %.0f cm; jumps %d; body turned %.0f deg; camera turned %.0f deg" % (
                 delta.dot(home_yaw.get_forward_vector()), delta.dot(home_yaw.get_right_vector()), S["fastest"], S["top"], S["jumps"],
                 turn(S["yaw"], pawn.get_actor_rotation().yaw), turn(S["yaw"], pawn.get_controller().get_control_rotation().yaw)))
-            log("   head offset left/right of feet: %.0f to %.0f cm; blocking seen: %s" % (S["lean"][0], S["lean"][1], S["blocked"]))
+            log("   head offset left/right of feet: %.0f to %.0f cm; blocking seen: %s; widest camera view %.0f deg" % (
+                S["lean"][0], S["lean"][1], S["blocked"], S["fov"]))
+            if S.get("air", 0.0) > 0.0:
+                log("   in the air for %.2f s" % S.pop("air"))
+            if S["fastest"] > 50.0:
+                c = S["crossings"]
+                if len(c) >= 2:
+                    seconds = (c[-1][0] - c[0][0]) / (len(c) - 1)
+                    ground = (c[-1][1] - c[0][1]).length() / (len(c) - 1)
+                    log("   legs: %d cycles seen, %.2f s and %.0f cm of ground per cycle" % (len(c) - 1, seconds, ground))
+                else:
+                    log("   legs: less than one full cycle seen while moving")
             go("rest")
 
 

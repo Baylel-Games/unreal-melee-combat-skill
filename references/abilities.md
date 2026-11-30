@@ -15,7 +15,7 @@ Every ability is a row: **input action, montage, kind, cooldown, rules**.
 |---|---|---|
 | Action | press once, the montage plays through | special attacks, ultimate |
 | Hold | lasts while the button is held, the montage loops, release stops it | block |
-| Dash | press once, the character turns to the pushed direction, root motion carries it | dash |
+| Dash | press once, the character turns to the pushed direction, and root motion or code carries it | dash |
 
 | Rule | Meaning | Typical |
 |---|---|---|
@@ -23,7 +23,13 @@ Every ability is a row: **input action, montage, kind, cooldown, rules**.
 | Allow in air | may start while falling | dash yes, attacks no |
 | Interrupts actions | may start in the middle of an attack or ability | dash |
 | Uninterruptible | nothing cuts it short before its cancel window | ultimate |
-| Root motion scale | scales how far the animation carries the character | tune dash distance here |
+| Root motion scale | scales how far the animation carries the character | tune a root-motion dash here |
+| Dash distance, dash duration | the character is moved by code this far in this time | in-place dash clips; a lunge on an attack |
+| Start time | where in the montage to begin | skip a wind-up or an idle lead-in |
+| Play rate | how fast the montage plays | a snappier special |
+| Camera FOV kick | degrees the view widens while it runs | 10 to 15 on a dash |
+| Start effect | a Niagara system on the character for the ability's length | dash trail, afterimage |
+| Hold walk speed | walking speed while a hold is up | block; 0 roots the character |
 
 ## Commitment and the cancel window
 
@@ -42,6 +48,51 @@ The combo window counts as a cancel window for abilities, so a special can repla
 
 Place the windows by script once, guessing from clip length (roughly the last 35 to 45 percent),
 then leave them for the designer to drag. Say that the starting values are guesses.
+
+## A dash moved by code
+
+Root motion is one way to move a dash. Many dash clips stay in place, and are long: they begin
+and end in an idle pose. For those, set `DashDistance` and `DashDuration` on the row and the
+component moves the character itself (`wire_dash.py` is the example):
+
+- **The move is a velocity held for the duration**, in the pushed direction, or where the body
+  faces when no key is held. The montage is cut when the move ends, so a long clip's idle tail
+  never plays.
+- **Start partway in.** `StartTime` skips the lead-in; scrub the clip to the first frame that
+  reads as a dash. Left and right get their own montage and start time (`MontageLeft`,
+  `MontageRight`, `StartTimeLeft`, `StartTimeRight`), and for those the body keeps facing the
+  camera instead of turning.
+- **Brake afterwards.** Without it the character slides on at dash speed. `DashBrakeTime`
+  (0.35 s) holds speed to the normal top speed after the dash. The character still coasts a
+  little past the set distance, so measure what it really covers.
+- **Speed is distance over duration**: 700 cm in 0.32 s is a fast, readable dash. To make a dash
+  feel slower without shortening it, lengthen the duration only.
+- **A lunge is the same thing on an attack.** An Action row with a `DashDistance` steps toward
+  the aim as it starts (110 cm in 0.2 s for an overhead smash), then the animation plays on in
+  place. Use it for attack clips with no root motion of their own.
+- **Sell the speed** with `CameraFovKick` (the view widens quickly, at `FovKickInSpeed`, and
+  returns slowly, at `FovKickOutSpeed`) and a `StartEffect`. If the effect has a user parameter
+  named "Skeletal Mesh" it is given the character's mesh, which is what afterimage and
+  body-trail effects need. The effect is switched off, not destroyed, when the ability ends, so
+  its particles fade.
+- Leaning the body forward in code to make a dash look faster looked worse than the clip's own
+  pose. Choose a better clip instead.
+
+## Jumping and attacking in the air
+
+- **An attack in the air must not kill the jump.** Attack montages with root motion override
+  the character's velocity, so an air attack stops it dead and drops it straight down. With
+  `bKeepMomentumInAir` the component switches the anim instance to `IgnoreRootMotion` while
+  falling (and back to `RootMotionFromMontagesOnly` on landing), except during a dash. The jump
+  keeps its arc and its air control through the attack.
+- **Jumps that feel floaty need more gravity, not less height.** `RiseGravity` (2) and
+  `FallGravity` (3) are multiples of normal gravity on the way up and down; the launch speed is
+  scaled by `sqrt(RiseGravity / GravityScale)` so the jump reaches the same height sooner. A
+  faster fall than rise reads as weight.
+- `MaxJumps` and `AirControl` are applied by the component at BeginPlay so jumping is tuned in
+  one place.
+- `bFreeCameraWhenIdle`: while standing still the body does not follow the camera, so the
+  player can orbit it; the body turns to the camera again on moving, blocking or attacking.
 
 ## Unreal specifics
 
@@ -75,6 +126,20 @@ then leave them for the designer to drag. Say that the starting values are guess
   blend space is different; see `locomotion.md`.
 - **Expose events** (`OnAbilityStarted`, `OnAbilityEnded`) so effects and sound can hook in later.
 
+## Changing the moves
+
+To give the combo different attacks (another weapon, punches and kicks), rebuild the montage
+from clips instead of rewiring the Blueprint: `wire_combo_clips.py` lays one clip per hit end to
+end, keeps the asset's path and the section names the combo logic expects, and places the four
+notify tracks from a timing table. The C++ helper `USwordAssetTools::BuildComboMontage` does the
+part Python cannot (sections, their links, the slot track). To move an ability to another clip,
+build a new montage and set it on the row; the row's key, cooldown and rules stay.
+
+Letting the user choose moves: every clip is an ordinary asset they can scrub in the Content
+Browser, so ask for names and slots in plain words ("combo 2: the hook; Q: side kick") rather
+than choosing for them. Offer to set the animation preview mesh to their character first. Say
+which timings you measured from the clip and which you guessed.
+
 ## Scripting the assets
 
 `wire_abilities.py` is the complete example. With `AssetTools` and the standard factories:
@@ -107,6 +172,11 @@ was playing plus distance moved, height gained and jump count.
   with the character.
 - Scenario times are seconds since the scenario began, not montage positions; after a chained
   hit they differ.
+- **Slow the world down to see a fast move.** A 0.3 s dash is over between two screenshots;
+  `set_global_time_dilation` to 0.2 around it, or log positions per tick instead.
+- **These tests bypass the keyboard.** They inject input actions and push movement directly, so
+  they pass with no key mapped. Run `input_check.py` (see `networking.md`) before saying the
+  game is ready to play.
 - Run the script from a path without spaces; the `-ExecCmds` quoting breaks on one and the
   editor then sits idle until killed. Only ever kill an editor process you started.
 
@@ -129,6 +199,9 @@ Rows worth running, each of which caught something:
 | Jump then a ground-only special; jump then dash | refused; air dash |
 | Special with a move key held; special then jump | walks out when the window opens; no jump |
 | The original combo | still chains |
+| Dash with no key; pushed left, right, back | distance and time match the row; left and right keep facing the camera |
+| Jump while moving, attack mid-air | time in the air and distance match a plain jump |
+| Jump, attack, then push sideways | the character steers during the attack |
 
 ## What to tell the user
 

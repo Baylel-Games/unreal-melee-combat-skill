@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "Engine/NetSerialization.h"
 #include "SwordAbilityComponent.generated.h"
 
 class ACharacter;
@@ -9,6 +10,9 @@ class UAnimInstance;
 class UAnimMontage;
 class UInputAction;
 class UInputComponent;
+class UCameraComponent;
+class UNiagaraSystem;
+class UNiagaraComponent;
 
 UENUM(BlueprintType)
 enum class ESwordAbilityKind : uint8
@@ -65,6 +69,52 @@ struct FSwordAbility
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability", meta = (ClampMin = "0"))
 	float HoldWalkSpeed = 0.f;
 
+	/** Dash only: played instead of Montage when dashing left or right. The body then keeps facing the camera. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability|Dash")
+	TObjectPtr<UAnimMontage> MontageLeft;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability|Dash")
+	TObjectPtr<UAnimMontage> MontageRight;
+
+	/** Where the left and right dash montages start, in seconds. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability|Dash", meta = (ClampMin = "0"))
+	float StartTimeLeft = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability|Dash", meta = (ClampMin = "0"))
+	float StartTimeRight = 0.f;
+
+	/** Where in the montage to start, in seconds. Skips a wind-up. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability", meta = (ClampMin = "0"))
+	float StartTime = 0.f;
+
+	/**
+	 * How far the move carries the character, in cm, moved by code. For a dash it is the dash; for
+	 * an action it is a lunge toward the aim at the start of the move. Use it with animations that
+	 * stay in place. 0 means only the animation's own root motion moves the character.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability|Dash", meta = (ClampMin = "0"))
+	float DashDistance = 0.f;
+
+	/** How long the code-moved dash or lunge takes, in seconds. Shorter is faster. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability|Dash", meta = (ClampMin = "0.05"))
+	float DashDuration = 0.3f;
+
+	/** How fast the montage plays. Above 1 makes the move quicker; root motion covers the same distance in less time. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability", meta = (ClampMin = "0.25", ClampMax = "4"))
+	float PlayRate = 1.f;
+
+	/** Widens the camera's field of view by this many degrees while the ability runs. A sense of speed for a dash. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability", meta = (ClampMin = "0", ClampMax = "40"))
+	float CameraFovKick = 0.f;
+
+	/**
+	 * Effect spawned on the character when the ability starts, facing the way it moves, and switched
+	 * off when the ability ends (its particles then fade by themselves). If the effect has a user
+	 * parameter called "Skeletal Mesh", it is given the character's mesh (afterimages, body trails).
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability")
+	TObjectPtr<UNiagaraSystem> StartEffect;
+
 	/** Turn toward where the camera looks: at the start for an action, all the time for a hold. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Ability")
 	bool bFaceAim = true;
@@ -97,6 +147,34 @@ public:
 	/** A press that cannot start yet is remembered this long, in seconds. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Abilities", meta = (ClampMin = "0", ClampMax = "1"))
 	float BufferTime = 0.25f;
+
+	/**
+	 * While standing still the body does not follow the camera, so the camera can orbit freely.
+	 * The body turns to the camera again as soon as the character moves, blocks or attacks.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Facing", meta = (EditCondition = "bFaceCamera"))
+	bool bFreeCameraWhenIdle = true;
+
+	/**
+	 * In the air, attack and ability animations do not move the character (their root motion is
+	 * ignored), so a jump keeps its momentum and air control through an attack. A dash still moves.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jumping")
+	bool bKeepMomentumInAir = true;
+
+	/**
+	 * For this long after a dash ends, the character's speed is held to its normal top speed, so
+	 * it does not slide on at dash speed. 0 lets the dash's momentum carry on.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Abilities", meta = (ClampMin = "0"))
+	float DashBrakeTime = 0.35f;
+
+	/** How fast the camera's field of view moves into a kick and back out, in degrees per second. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Abilities", meta = (ClampMin = "1"))
+	float FovKickInSpeed = 160.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Abilities", meta = (ClampMin = "1"))
+	float FovKickOutSpeed = 45.f;
 
 	/** How fast an ability turns the character toward the aim, in degrees per second. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Abilities", meta = (ClampMin = "30"))
@@ -136,6 +214,18 @@ public:
 	/** How much steering there is in the air, 0 to 1. Negative leaves the character's own setting. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jumping", meta = (ClampMax = "1"))
 	float AirControl = 0.8f;
+
+	/**
+	 * Gravity on the way up, as a multiple of normal gravity. Higher makes a jump snappier. The
+	 * jump's launch speed is raised to match, so it still reaches the same height. 0 leaves the
+	 * character's own gravity and jump alone.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jumping", meta = (ClampMin = "0", ClampMax = "10"))
+	float RiseGravity = 2.f;
+
+	/** Gravity on the way down. Higher than Rise Gravity makes the fall quicker than the rise, which reads as weight. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jumping", meta = (ClampMin = "0", ClampMax = "10", EditCondition = "RiseGravity > 0"))
+	float FallGravity = 3.f;
 
 	/** Played on the second and later jumps. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Jumping")
@@ -195,6 +285,29 @@ private:
 	void Press(int32 Index);
 	void Release(int32 Index);
 	void BindInput();
+
+public:
+	/**
+	 * For tests: how many keys the local player really has mapped to this action right now, through
+	 * the mapping contexts that are active. 0 means pressing the key would do nothing.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Abilities|Testing")
+	int32 CountKeysMappedTo(const UInputAction* Action) const;
+
+private:
+
+	// Network. The owning player runs everything locally, at once, and tells the server which
+	// ability is active so the server can move the character the same way (a dash, a lunge, a slow
+	// block walk) and knows when it is blocking. The server believes the client (prototype rule).
+	UFUNCTION(Server, Reliable)
+	void ServerSetActive(int8 Index, FVector_NetQuantizeNormal Direction, bool bDriven);
+
+	UFUNCTION(Server, Reliable)
+	void ServerClearActive();
+
+	/** The tick for a character somebody else controls. */
+	void TickRemote(float DeltaTime);
+	bool IsDead() const;
 	UAnimInstance* GetAnimInstance() const;
 	bool ActiveInCancelWindow() const;
 	bool IsJumpMontage(const UAnimMontage* Montage) const;
@@ -214,4 +327,23 @@ private:
 	double BufferedAt = 0.0;
 	int32 LastJumpCount = 0;
 	float BaseWalkSpeed = 0.f;
+	float BaseFov = -1.f;
+	bool bRootMotionIgnored = false;
+	double DashBrakeUntil = 0.0;
+	FVector DashDirection = FVector::ForwardVector;
+	bool bDashDriven = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraComponent> ActiveEffect;
+
+	/** The montage the active ability is playing (a dash may pick a left or right one). */
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveMontage;
+
+	/** A dash whose animation is still fading out: its distance scale stays on until it has stopped. */
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> FadingDash;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UCameraComponent> Camera;
 };

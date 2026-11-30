@@ -2,6 +2,7 @@
 
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
+#include "Camera/CameraComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
@@ -11,11 +12,16 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputAction.h"
+#include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "SwordComboLibrary.h"
+#include "SwordHealthComponent.h"
 
 USwordAbilityComponent::USwordAbilityComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
+	SetIsReplicatedByDefault(true);		// for the server calls below; no replicated properties
 	// Same group as the movement component, which is made to tick after this one in BeginPlay:
 	// this component has to see the frame's move input before movement uses it up.
 	PrimaryComponentTick.TickGroup = TG_PrePhysics;
@@ -39,6 +45,12 @@ void USwordAbilityComponent::BeginPlay()
 		{
 			Movement->AirControl = AirControl;
 		}
+		if (RiseGravity > 0.f && Movement->GravityScale > 0.f)
+		{
+			// Same jump height under the stronger gravity: height = speed squared / (2 x gravity).
+			Movement->JumpZVelocity *= FMath::Sqrt(RiseGravity / Movement->GravityScale);
+			Movement->GravityScale = RiseGravity;
+		}
 		if (bFaceCamera)
 		{
 			// Strafing: the body follows the camera and the legs follow the movement direction.
@@ -52,6 +64,8 @@ void USwordAbilityComponent::BeginPlay()
 	{
 		Character->JumpMaxCount = MaxJumps;
 	}
+	Camera = Character->FindComponentByClass<UCameraComponent>();
+	BaseFov = Camera ? Camera->FieldOfView : -1.f;
 }
 
 bool USwordAbilityComponent::IsJumpMontage(const UAnimMontage* Montage) const
@@ -66,8 +80,32 @@ void USwordAbilityComponent::FinishActive(bool bCutShort)
 		return;
 	}
 	const FName Ended = Abilities[ActiveIndex].Name;
+	if (Character && Character->IsLocallyControlled() && !Character->HasAuthority())
+	{
+		ServerClearActive();
+	}
+	const UAnimInstance* Anim = GetAnimInstance();
+	UAnimMontage* Montage = ActiveMontage ? ActiveMontage.Get() : Abilities[ActiveIndex].Montage.Get();
+	ActiveMontage = nullptr;
+	bDashDriven = false;
+	if (ActiveEffect)
+	{
+		ActiveEffect->Deactivate();		// stops spawning; what is already out fades by itself
+		ActiveEffect = nullptr;
+	}
+	const bool bDashFading = Abilities[ActiveIndex].Kind == ESwordAbilityKind::Dash && Anim && Anim->Montage_IsPlaying(Montage);
+	if (Abilities[ActiveIndex].Kind == ESwordAbilityKind::Dash)
+	{
+		DashBrakeUntil = Now() + DashBrakeTime;
+	}
 	ActiveIndex = INDEX_NONE;
-	if (Character)
+	if (bDashFading)
+	{
+		// The dash still carries the character while it fades out. Resetting the scale now would
+		// let that tail run at full distance; TickComponent resets it once the fade is over.
+		FadingDash = Montage;
+	}
+	else if (Character)
 	{
 		Character->SetAnimRootMotionTranslationScale(1.f);
 	}
@@ -97,7 +135,11 @@ bool USwordAbilityComponent::ActiveInCancelWindow() const
 	{
 		return true;
 	}
-	const UAnimMontage* Montage = Abilities[ActiveIndex].Montage;
+	if (bDashDriven)
+	{
+		return false;		// a code-moved dash is committed until it ends
+	}
+	const UAnimMontage* Montage = ActiveMontage ? ActiveMontage.Get() : Abilities[ActiveIndex].Montage.Get();
 	return USwordComboLibrary::InCancelWindow(Montage, Anim->Montage_GetPosition(Montage));
 }
 
@@ -114,7 +156,119 @@ bool USwordAbilityComponent::IsBlocking() const
 bool USwordAbilityComponent::IsCommitted() const
 {
 	// A hold never commits: an attack or another ability comes straight out of a block.
+	if (IsDead())
+	{
+		return true;		// knocked out: nothing starts, clicks included
+	}
 	return Abilities.IsValidIndex(ActiveIndex) && Abilities[ActiveIndex].Kind != ESwordAbilityKind::Hold && !ActiveInCancelWindow();
+}
+
+bool USwordAbilityComponent::IsDead() const
+{
+	// Knocked out, or held by a hit reaction: either way nothing can be started.
+	const USwordHealthComponent* Health = GetOwner() ? GetOwner()->FindComponentByClass<USwordHealthComponent>() : nullptr;
+	return Health && (Health->IsDead() || Health->IsStaggered());
+}
+
+void USwordAbilityComponent::ServerSetActive_Implementation(int8 Index, FVector_NetQuantizeNormal Direction, bool bDriven)
+{
+	if (!Abilities.IsValidIndex(Index) || (Character && Character->IsLocallyControlled()))
+	{
+		return;
+	}
+	ActiveIndex = Index;
+	ActiveSince = Now();
+	DashDirection = Direction;
+	bDashDriven = bDriven;
+}
+
+void USwordAbilityComponent::ServerClearActive_Implementation()
+{
+	if (Character && Character->IsLocallyControlled())
+	{
+		return;
+	}
+	if (Abilities.IsValidIndex(ActiveIndex) && Abilities[ActiveIndex].Kind == ESwordAbilityKind::Dash)
+	{
+		DashBrakeUntil = Now() + DashBrakeTime;
+	}
+	ActiveIndex = INDEX_NONE;
+	bDashDriven = false;
+}
+
+void USwordAbilityComponent::TickRemote(float DeltaTime)
+{
+	UCharacterMovementComponent* Movement = Character->GetCharacterMovement();
+	UAnimInstance* Anim = GetAnimInstance();
+	if (!Movement)
+	{
+		return;
+	}
+	const bool bActive = Abilities.IsValidIndex(ActiveIndex);
+
+	// Every machine: in the air an attack does not move the character (see TickComponent).
+	if (Anim && bKeepMomentumInAir)
+	{
+		const bool bIgnore = Movement->IsFalling() && !(bActive && Abilities[ActiveIndex].Kind == ESwordAbilityKind::Dash);
+		if (bIgnore != bRootMotionIgnored)
+		{
+			Anim->SetRootMotionMode(bIgnore ? ERootMotionMode::IgnoreRootMotion : ERootMotionMode::RootMotionFromMontagesOnly);
+			bRootMotionIgnored = bIgnore;
+		}
+	}
+	if (!Character->HasAuthority())
+	{
+		return;		// someone else's character on a client: the server sends its movement
+	}
+
+	// The server's copy of a client's character: the same movement rules the client applies.
+	if (bActive && bDashDriven)
+	{
+		const FSwordAbility& Dash = Abilities[ActiveIndex];
+		const float Progress = float(Now() - ActiveSince) / FMath::Max(0.05f, Dash.DashDuration);
+		if (Progress >= 1.f)
+		{
+			bDashDriven = false;
+			DashBrakeUntil = Now() + DashBrakeTime;
+		}
+		else
+		{
+			Movement->Velocity = DashDirection * (Dash.DashDistance / FMath::Max(0.05f, Dash.DashDuration) * (1.3f - 0.6f * Progress));
+		}
+	}
+	if (!bDashDriven && Now() < DashBrakeUntil)
+	{
+		const FVector Flat = FVector(Movement->Velocity.X, Movement->Velocity.Y, 0.f).GetClampedToMaxSize(Movement->MaxWalkSpeed);
+		Movement->Velocity = FVector(Flat.X, Flat.Y, Movement->Velocity.Z);
+	}
+	if (RiseGravity > 0.f)
+	{
+		const bool bDescending = Movement->IsFalling() && Movement->Velocity.Z < 0.f;
+		Movement->GravityScale = bDescending ? FMath::Max(FallGravity, RiseGravity) : RiseGravity;
+	}
+
+	float Speed = BaseWalkSpeed;
+	const FVector Wish = Movement->GetCurrentAcceleration().GetSafeNormal2D();		// input does not reach the server; acceleration does
+	const bool bHolding = bActive && Abilities[ActiveIndex].Kind == ESwordAbilityKind::Hold;
+	if (bHolding && Abilities[ActiveIndex].HoldWalkSpeed > 0.f)
+	{
+		Speed = Abilities[ActiveIndex].HoldWalkSpeed;
+	}
+	else if (bFaceCamera && StrafeSpeed > 0.f && !Wish.IsNearlyZero())
+	{
+		const float Angle = FMath::RadiansToDegrees(FMath::Acos(FVector::DotProduct(Wish, Character->GetActorForwardVector())));
+		Speed = Angle <= ForwardRunAngle ? BaseWalkSpeed : FMath::Min(StrafeSpeed, BaseWalkSpeed);
+	}
+	else if (bFaceCamera && StrafeSpeed > 0.f)
+	{
+		Speed = Movement->MaxWalkSpeed;
+	}
+	Movement->MaxWalkSpeed = FMath::FInterpConstantTo(Movement->MaxWalkSpeed, Speed, DeltaTime, 2400.f);
+	if (bFaceCamera)
+	{
+		const bool bBusy = !Wish.IsNearlyZero() || Movement->Velocity.SizeSquared2D() > 100.f || Movement->IsFalling() || bHolding;
+		Movement->bUseControllerDesiredRotation = !bFreeCameraWhenIdle || bBusy;
+	}
 }
 
 float USwordAbilityComponent::GetCooldownRemaining(FName Ability) const
@@ -136,7 +290,7 @@ bool USwordAbilityComponent::CanStart(int32 Index) const
 		return false;
 	}
 	const FSwordAbility& Ability = Abilities[Index];
-	if (!Ability.Montage || Now() < CooldownEnd[Index])
+	if (!Ability.Montage || Now() < CooldownEnd[Index] || IsDead())
 	{
 		return false;
 	}
@@ -175,26 +329,59 @@ void USwordAbilityComponent::Start(int32 Index)
 		// A hold sits in its own montage slot, so the next montage does not stop it by itself.
 		if (Abilities[ActiveIndex].Kind == ESwordAbilityKind::Hold)
 		{
-			Anim->Montage_Stop(0.15f, Abilities[ActiveIndex].Montage);
+			Anim->Montage_Stop(0.15f, ActiveMontage ? ActiveMontage.Get() : Abilities[ActiveIndex].Montage.Get());
 		}
 		FinishActive(true);
 	}
 
+	UAnimMontage* Montage = Ability.Montage;
+	FVector MoveDirection = Character->GetActorForwardVector();
 	if (Ability.Kind == ESwordAbilityKind::Dash)
 	{
 		// Toward the direction being pushed, or straight ahead when no key is down.
-		const FVector Wish = Character->GetLastMovementInputVector();
+		const FVector Wish = Character->GetLastMovementInputVector().GetSafeNormal2D();
 		if (!Wish.IsNearlyZero(0.01))
 		{
-			Character->SetActorRotation(FRotator(0.f, Wish.Rotation().Yaw, 0.f));
+			MoveDirection = Wish;
+			const float Side = FVector::DotProduct(Wish, Character->GetActorRightVector());
+			UAnimMontage* Sideways = Side < -0.6f ? Ability.MontageLeft.Get() : Side > 0.6f ? Ability.MontageRight.Get() : nullptr;
+			if (Sideways)
+			{
+				// A sideways dash has its own animation: the body keeps facing the camera.
+				Montage = Sideways;
+			}
+			else
+			{
+				Character->SetActorRotation(FRotator(0.f, Wish.Rotation().Yaw, 0.f));
+			}
 		}
 	}
 
-	if (Anim->Montage_Play(Ability.Montage, 1.f) <= 0.f)
+	const float StartAt = Montage == Ability.MontageLeft && Montage != Ability.Montage ? Ability.StartTimeLeft
+		: Montage == Ability.MontageRight && Montage != Ability.Montage ? Ability.StartTimeRight : Ability.StartTime;
+	if (Anim->Montage_Play(Montage, Ability.PlayRate, EMontagePlayReturnType::MontageLength, StartAt) <= 0.f)
 	{
 		return;
 	}
-	if (Ability.Kind == ESwordAbilityKind::Hold && Ability.Montage->CompositeSections.Num() > 0)
+	ActiveMontage = Montage;
+	DashDirection = MoveDirection;
+	bDashDriven = Ability.Kind != ESwordAbilityKind::Hold && Ability.DashDistance > 0.f;
+	if (const AController* Aimer = Character->GetController(); Aimer && Ability.Kind == ESwordAbilityKind::Action && Ability.bFaceAim)
+	{
+		// An action lunges where the camera looks, which is where the body is turning to.
+		DashDirection = FRotator(0.f, Aimer->GetControlRotation().Yaw, 0.f).Vector();
+	}
+	if (Ability.StartEffect)
+	{
+		// Facing the way the character is about to move.
+		ActiveEffect = UNiagaraFunctionLibrary::SpawnSystemAttached(Ability.StartEffect, Character->GetRootComponent(), NAME_None,
+			Character->GetActorLocation(), MoveDirection.Rotation(), EAttachLocation::KeepWorldPosition, true);
+		if (ActiveEffect)
+		{
+			UNiagaraFunctionLibrary::OverrideSystemUserVariableSkeletalMeshComponent(ActiveEffect, TEXT("Skeletal Mesh"), Character->GetMesh());
+		}
+	}
+	if (Ability.Kind == ESwordAbilityKind::Hold && Ability.Montage && Ability.Montage->CompositeSections.Num() > 0)
 	{
 		const FName Section = Ability.Montage->GetSectionName(Ability.Montage->CompositeSections.Num() - 1);
 		Anim->Montage_SetNextSection(Section, Section, Ability.Montage);
@@ -206,6 +393,10 @@ void USwordAbilityComponent::Start(int32 Index)
 	CooldownEnd[Index] = ActiveSince + Ability.Cooldown;
 	BufferedIndex = INDEX_NONE;
 	OnAbilityStarted.Broadcast(Ability.Name);
+	if (Character->IsLocallyControlled() && !Character->HasAuthority())
+	{
+		ServerSetActive(int8(Index), DashDirection, bDashDriven);
+	}
 }
 
 void USwordAbilityComponent::Press(int32 Index)
@@ -270,6 +461,13 @@ void USwordAbilityComponent::InjectAbilityInput(FName Ability, bool bDown)
 	}
 }
 
+int32 USwordAbilityComponent::CountKeysMappedTo(const UInputAction* Action) const
+{
+	const APlayerController* Player = Character ? Cast<APlayerController>(Character->GetController()) : nullptr;
+	const UEnhancedInputLocalPlayerSubsystem* Input = Player ? ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(Player->GetLocalPlayer()) : nullptr;
+	return Input && Action ? Input->QueryKeysMappedToAction(Action).Num() : 0;
+}
+
 void USwordAbilityComponent::BindInput()
 {
 	UEnhancedInputComponent* Input = Character ? Cast<UEnhancedInputComponent>(Character->InputComponent) : nullptr;
@@ -304,6 +502,17 @@ void USwordAbilityComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	{
 		return;
 	}
+	if (!Character->IsLocallyControlled())
+	{
+		TickRemote(DeltaTime);
+		return;
+	}
+	if (IsDead())
+	{
+		Character->ConsumeMovementInputVector();
+		Character->StopJumping();
+		return;
+	}
 	BindInput();
 	// Input is handled in the controller's tick; run after it so this frame's presses are in.
 	if (AController* Controller = Character->GetController(); Controller && TickAfter != Controller)
@@ -316,8 +525,51 @@ void USwordAbilityComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		TickAfter = Controller;
 	}
 
+	// A dash that was fading out has stopped (or something new took over): back to normal distance,
+	// and no sliding on at dash speed.
+	if (FadingDash && (Abilities.IsValidIndex(ActiveIndex) || !Anim->Montage_IsPlaying(FadingDash)))
+	{
+		if (!Abilities.IsValidIndex(ActiveIndex))
+		{
+			Character->SetAnimRootMotionTranslationScale(1.f);
+		}
+		FadingDash = nullptr;
+	}
+
+	// Just after a dash: no sliding on at dash speed.
+	if (UCharacterMovementComponent* Movement = Character->GetCharacterMovement(); Movement && !bDashDriven && Now() < DashBrakeUntil)
+	{
+		const FVector Flat = FVector(Movement->Velocity.X, Movement->Velocity.Y, 0.f).GetClampedToMaxSize(Movement->MaxWalkSpeed);
+		Movement->Velocity = FVector(Flat.X, Flat.Y, Movement->Velocity.Z);
+	}
+
 	// Has the active ability's animation ended, or been replaced by something else?
-	if (Abilities.IsValidIndex(ActiveIndex) && !Anim->Montage_IsActive(Abilities[ActiveIndex].Montage))
+	// A code-moved dash: carry the character, a little faster at the start than at the end.
+	if (Abilities.IsValidIndex(ActiveIndex) && bDashDriven)
+	{
+		const FSwordAbility& Dash = Abilities[ActiveIndex];
+		const float Progress = float(Now() - ActiveSince) / FMath::Max(0.05f, Dash.DashDuration);
+		UCharacterMovementComponent* Movement = Character->GetCharacterMovement();
+		if (Progress >= 1.f)
+		{
+			bDashDriven = false;
+			if (Dash.Kind == ESwordAbilityKind::Dash)
+			{
+				Anim->Montage_Stop(0.2f, ActiveMontage);
+			}
+			else
+			{
+				DashBrakeUntil = Now() + DashBrakeTime;		// a lunge ends; the punch plays on
+			}
+		}
+		else if (Movement)
+		{
+			const float Speed = Dash.DashDistance / FMath::Max(0.05f, Dash.DashDuration) * (1.3f - 0.6f * Progress);
+			Movement->Velocity = DashDirection * Speed;		// level: no rising or falling during the dash
+		}
+	}
+
+	if (Abilities.IsValidIndex(ActiveIndex) && !Anim->Montage_IsActive(ActiveMontage ? ActiveMontage.Get() : Abilities[ActiveIndex].Montage.Get()))
 	{
 		FinishActive(Anim->GetCurrentActiveMontage() != nullptr);
 	}
@@ -325,7 +577,7 @@ void USwordAbilityComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	if (Abilities.IsValidIndex(ActiveIndex))
 	{
 		const FSwordAbility& Ability = Abilities[ActiveIndex];
-		UAnimMontage* Montage = Ability.Montage;
+		UAnimMontage* Montage = ActiveMontage ? ActiveMontage.Get() : Ability.Montage.Get();
 		const bool bHold = Ability.Kind == ESwordAbilityKind::Hold;
 		const bool bOpen = !bHold && ActiveInCancelWindow();
 		const bool bWantsMove = !Character->GetPendingMovementInputVector().IsNearlyZero(0.01);
@@ -347,7 +599,7 @@ void USwordAbilityComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		else if (bOpen && (bWantsMove || Character->bPressedJump))
 		{
 			// The cancel window is open: moving or jumping walks out of the animation.
-			Anim->Montage_Stop(Character->bPressedJump ? 0.12f : 0.25f, Montage);
+			Anim->Montage_Stop(Character->bPressedJump || Ability.Kind == ESwordAbilityKind::Dash ? 0.12f : 0.25f, Montage);
 		}
 		else
 		{
@@ -368,11 +620,47 @@ void USwordAbilityComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		}
 	}
 
+	// In the air an attack must not take over the movement: without this, its root motion replaces
+	// the jump's velocity and the character stops and drops straight down. A dash is the exception.
+	if (UCharacterMovementComponent* Movement = Character->GetCharacterMovement(); Movement && bKeepMomentumInAir)
+	{
+		const bool bDashing = Abilities.IsValidIndex(ActiveIndex) && Abilities[ActiveIndex].Kind == ESwordAbilityKind::Dash;
+		const bool bIgnore = Movement->IsFalling() && !bDashing;
+		if (bIgnore != bRootMotionIgnored)
+		{
+			Anim->SetRootMotionMode(bIgnore ? ERootMotionMode::IgnoreRootMotion : ERootMotionMode::RootMotionFromMontagesOnly);
+			bRootMotionIgnored = bIgnore;
+		}
+	}
+
+	// Heavier on the way down than on the way up.
+	if (UCharacterMovementComponent* Movement = Character->GetCharacterMovement(); Movement && RiseGravity > 0.f)
+	{
+		const bool bDescending = Movement->IsFalling() && Movement->Velocity.Z < 0.f;
+		Movement->GravityScale = bDescending ? FMath::Max(FallGravity, RiseGravity) : RiseGravity;
+	}
+
+	// Camera kick: widen the view while an ability that asks for it runs, then ease back.
+	if (Camera && BaseFov > 0.f)
+	{
+		const float Kick = Abilities.IsValidIndex(ActiveIndex) ? Abilities[ActiveIndex].CameraFovKick : 0.f;
+		const float Target = BaseFov + Kick;
+		const float Speed = Target > Camera->FieldOfView ? FovKickInSpeed : FovKickOutSpeed;
+		Camera->SetFieldOfView(FMath::FInterpConstantTo(Camera->FieldOfView, Target, DeltaTime, Speed));
+	}
+
 	// Walking speed: slow under a hold, strafe speed when not heading forward, else the run speed.
 	if (UCharacterMovementComponent* Movement = Character->GetCharacterMovement())
 	{
 		float Speed = BaseWalkSpeed;
 		const FVector Wish = Character->GetPendingMovementInputVector().GetSafeNormal2D();
+		if (bFaceCamera)
+		{
+			// Standing still, the camera orbits freely; moving, blocking or attacking turns the body to it.
+			const bool bHolding = Abilities.IsValidIndex(ActiveIndex) && Abilities[ActiveIndex].Kind == ESwordAbilityKind::Hold;
+			const bool bBusy = !Wish.IsNearlyZero() || Movement->Velocity.SizeSquared2D() > 100.f || Movement->IsFalling() || bHolding;
+			Movement->bUseControllerDesiredRotation = !bFreeCameraWhenIdle || bBusy;
+		}
 		if (Abilities.IsValidIndex(ActiveIndex) && Abilities[ActiveIndex].Kind == ESwordAbilityKind::Hold && Abilities[ActiveIndex].HoldWalkSpeed > 0.f)
 		{
 			Speed = Abilities[ActiveIndex].HoldWalkSpeed;
